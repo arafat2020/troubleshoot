@@ -117,6 +117,101 @@ cp ~/vendora/backend/compose.yml ~/vendora/backend/compose.yml.bak
 
 ---
 
+## Step 5b — Back up the PostgreSQL data (pg_dump)
+
+Before touching anything, dump the entire database to a SQL file while the container is still running (even if it's crash-looping, run this during a brief window when it's up, or start it manually first).
+
+**Option A — If postgres is running (even briefly):**
+```bash
+docker exec yasminaarsic-db pg_dump -U admin yasminaarsic-db > ~/vendora/backend/backup_$(date +%Y%m%d_%H%M%S).sql
+```
+
+**Option B — If the container won't start, spin up a temporary postgres 15 container against the same volume:**
+```bash
+docker run --rm \
+  -v backend_root_pgdata:/var/lib/postgresql/data \
+  -e POSTGRES_USER=admin \
+  -e POSTGRES_PASSWORD=yasminaarsic \
+  -e POSTGRES_DB=yasminaarsic-db \
+  --name pg_rescue \
+  postgres:15-alpine &
+
+# Wait for it to be ready
+sleep 10
+
+# Dump to a file on the host
+docker exec pg_rescue pg_dump -U admin yasminaarsic-db > ~/vendora/backend/backup_$(date +%Y%m%d_%H%M%S).sql
+
+# Stop the rescue container
+docker stop pg_rescue
+```
+
+**Verify the backup is valid:**
+```bash
+# Check it has real SQL content
+head -5 ~/vendora/backend/backup_*.sql
+wc -l ~/vendora/backend/backup_*.sql
+```
+
+Expected output starts with:
+```
+--
+-- PostgreSQL database dump
+--
+```
+
+---
+
+## How to Restore Data From the Backup
+
+If anything goes wrong after the fix, use this to restore from the SQL dump.
+
+### Option A — Restore into a running postgres container
+
+```bash
+# Make sure the db container is up and healthy
+docker compose up -d db
+sleep 10
+
+# Drop and recreate the database (WARNING: destroys current data)
+docker exec yasminaarsic-db psql -U admin -c "DROP DATABASE IF EXISTS \"yasminaarsic-db\";"
+docker exec yasminaarsic-db psql -U admin -c "CREATE DATABASE \"yasminaarsic-db\" OWNER admin;"
+
+# Restore from the backup file
+docker exec -i yasminaarsic-db psql -U admin -d yasminaarsic-db < ~/vendora/backend/backup_20260914_*.sql
+```
+
+### Option B — Restore into a fresh volume (clean slate)
+
+Use this if the volume itself is corrupted and you want to start completely fresh from the dump.
+
+```bash
+# Stop everything
+docker compose down
+
+# Delete the corrupted volume
+docker volume rm backend_root_pgdata
+
+# Recreate and start ONLY the db container
+docker compose up -d db
+sleep 15  # wait for initdb to finish
+
+# Restore the dump
+docker exec -i yasminaarsic-db psql -U admin -d yasminaarsic-db < ~/vendora/backend/backup_20260914_*.sql
+
+# Start the app
+docker compose up -d app
+```
+
+### Verify the restore
+
+```bash
+docker exec yasminaarsic-db psql -U admin -d yasminaarsic-db -c "\dt"
+docker exec yasminaarsic-db psql -U admin -d yasminaarsic-db -c "SELECT COUNT(*) FROM \"User\";"
+```
+
+---
+
 ## Step 6 — Rewrite the compose file
 
 ```bash
